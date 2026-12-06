@@ -26,7 +26,7 @@ function analyze(events, options) {
   const known = new Set([...options.base, ...(options.additionalCommands || []).map(n => n.replace(/^\\/, ''))]);
   const groups = [], envs = [], lefts = [], branches = [], guesses = new Map();
   let math = null, mode = false, pending = null, dynamic = false, explSyntax = false, csname = false, globalNext = false, structureUncertain = false;
-  let ordinary = [];
+  let ordinary = [], incompleteInputs = false;
   const emit = (code, message, token, severity = 'warning', extra = {}) => {
     if (code !== 'unknown-command' && (dynamic || explSyntax || structureUncertain || branches.some(b => b.unknown))) return;
     if (findings.length >= 500 || !token || token.end <= token.start) return;
@@ -52,7 +52,7 @@ function analyze(events, options) {
     }
     ordinary = [];
   };
-  const closeMath = () => { flushLeft(groups.length); flushOrdinary(); math = null; mode = envs.at(-1)?.mode ?? false; };
+  const closeMath = () => { flushLeft(groups.length); flushOrdinary(); mode = math.previousMode; math = null; };
   const closeGroup = () => {
     const g = groups.pop(); if (!g) return null;
     flushLeft(groups.length + 1);
@@ -103,7 +103,15 @@ function analyze(events, options) {
     const uncertain = dynamic || explSyntax || branches.some(b => b.unknown);
     if (options.structure !== false) scripts.accept(t, mode === true && !uncertain && !structureUncertain, t.kind === 'command' ? lookup(t.name) : null);
     if (t.kind === 'uncertain') { uncertainty.add(t.reason); dynamic = true; continue; }
-    if (t.kind === 'include') { if (!t.child) uncertainty.add(`Input ${t.value} could not be indexed.`); continue; }
+    if (t.kind === 'include' || t.kind === 'file-conditional') {
+      if (t.kind === 'file-conditional' || !t.child) {
+        incompleteInputs = true;
+        uncertainty.add(t.kind === 'include'
+          ? `Input ${t.value} could not be indexed.`
+          : `The file condition for ${t.value} could not be evaluated.`);
+      }
+      continue;
+    }
     if (t.kind === 'package' || t.kind === 'class') {
       for (const name of t.names || []) known.add(name);
       guesses.clear();
@@ -173,7 +181,7 @@ function analyze(events, options) {
       if (math) { emit('math-mismatched', `Expected ${math.close}, found ${value}. Check the earlier opening delimiter.`, t, 'warning', { related: related(math) }); closeMath(); continue; }
       if (value === '\\)' || value === '\\]') { emit('math-unexpected-close', `No matching ${value === '\\)' ? '\\(' : '\\['} was found.`, t); continue; }
       if (mode === true) { emit('math-mismatched', 'A math delimiter appears inside an existing math context.', t); continue; }
-      math = { ...t, close: value === '\\(' ? '\\)' : value === '\\[' ? '\\]' : value }; mode = true; continue;
+      math = { ...t, previousMode: mode, close: value === '\\(' ? '\\)' : value === '\\[' ? '\\]' : value }; mode = true; continue;
     }
     if (t.kind === 'paragraph') {
       if (uncertain) continue;
@@ -212,7 +220,7 @@ function analyze(events, options) {
       }
     }
     if (def && MATH_ONLY.has(t.name) && def.builtin && mode === false && !uncertain && options.structure !== false) emit('math-only', `\\${t.name} requires math mode here. Add math delimiters around the expression.`, t);
-    if (!def && /^[A-Za-z][A-Za-z@_:]+$/.test(t.name) && options.commands !== false) {
+    if (!def && !incompleteInputs && /^[A-Za-z][A-Za-z@_:]+$/.test(t.name) && options.commands !== false) {
       const suggestions = suggest(t.name);
       const limited = uncertain || uncertainty.size > 0;
       emit('unknown-command', `Unrecognized command \\${t.name}.${suggestions.length ? ' Did you mean ' + suggestions.map(s => '\\' + s).join(' or ') + '?' : ''} Live source check; not compiler-confirmed.${limited ? ' Project command knowledge is incomplete; this command may be defined dynamically or by unindexed package code.' : ' Package and macro expansion may define additional commands.'}`, t, uncertain ? 'information' : suggestions.length ? 'error' : limited ? 'information' : 'warning', { suggestions });
