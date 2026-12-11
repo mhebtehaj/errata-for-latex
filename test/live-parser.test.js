@@ -102,6 +102,14 @@ test('math versus text arguments, ensuremath, custom math wrapper', async () => 
   const f = await check(R`\alpha \ensuremath{\alpha} $\text{\alpha $\beta$}$ \newcommand{\wrap}[1]{\ensuremath{#1}}\wrap{\gamma}`);
   assert.equal(f.length, 2, JSON.stringify(f)); assert.ok(f.every(f => f.code === 'math-only'));
 });
+test('inline math returns to its text argument between formulas', async () => {
+  for (const text of [
+    R`$\text{$x$ and $y$}$`,
+    R`\begin{align*} x &= y && \text{$P_j$ acts on $XW$} \end{align*}`
+  ]) {
+    assert.deepEqual(await check(text), []);
+  }
+});
 test('all delimiter families and missing braces highlight existing openers', async () => {
   for (const [text, token] of [[R`$\alpha`, '$'], [R`$$x`, '$$'], [R`\(x`, R`\(`], [R`\[x`, R`\[`], [R`abc {x`, '{'], [R`\begin{align}x&=1`, R`\begin{align}`]]) {
     const f = await check(text); assert.equal(f.length, 1, JSON.stringify(f)); assert.equal(text.slice(f[0].start, f[0].end), token);
@@ -168,6 +176,41 @@ test('project uses unsaved includes, updates dependents, and isolates unrelated 
   assert.deepEqual((await p.run(req)).documents[0].findings, []);
   req.documents[0].text += R`\foreign`; req.documents[0].version++;
   assert.ok((await p.run(req)).documents[0].findings.some(f => f.message.includes('foreign')));
+});
+
+test('a project file conditional indexes the selected branch in the enclosing scope', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'live-if-file-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const homework = path.join(root, 'problem-sets'), settings = path.join(root, 'settings');
+  await Promise.all([fs.mkdir(homework), fs.mkdir(settings)]);
+  await fs.writeFile(path.join(settings, 'macros.tex'), R`\newcommand{\coursecmd}{}`);
+  const file = path.join(homework, 'main.tex');
+  const text = R`\documentclass{article}
+\IfFileExists{settings/macros.tex}{\input{settings/macros}}{\input{../settings/macros}}
+\IfFileExists{../settings/macros.tex}{\newcommand{\present}{}}{\misspelled}
+\begin{document}\coursecmd \present\end{document}`;
+  const doc = { file, version: 1, text };
+  const project = new Project();
+  const [full] = (await project.run({ roots: [root], documents: [doc] })).documents;
+  assert.deepEqual(full.findings, []);
+  assert.deepEqual(full.uncertainty, []);
+
+  const [narrow] = (await project.run({ roots: [homework], documents: [doc] })).documents;
+  assert.deepEqual(narrow.findings, []);
+  assert.ok(narrow.uncertainty.some(message => message.includes('could not be indexed')));
+  assert.ok(narrow.uncertainty.some(message => message.includes('could not be evaluated')));
+});
+test('an unavailable include retains structural and earlier command diagnostics', async () => {
+  const file = '/tmp/homework/main.tex';
+  const text = R`\documentclass{article}
+\beforinput
+\input{../missing-settings}
+\begin{document}\afterinput $\alpha
+\end{document}`;
+  const result = (await new Project().run({ roots: [path.dirname(file)], documents: [{ file, version: 1, text }] })).documents[0];
+  assert.deepEqual(result.findings.map(f => [f.code, text.slice(f.start, f.end)]), [
+    ['unknown-command', R`\beforinput`], ['math-unclosed', '$']
+  ]);
 });
 
 test('subscripts and colons do not become part of normal control words', async () => {

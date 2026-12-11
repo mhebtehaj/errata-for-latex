@@ -48,26 +48,54 @@ class Project {
       }
       return null;
     };
+    const fileExists = async (name, from, root) => {
+      if (!name || /[\\#$%{}\0]/.test(name)) return null;
+      const filename = path.extname(name) ? name : name + '.tex';
+      let unknown = false;
+      for (const dir of new Set([path.dirname(root), path.dirname(from)])) {
+        const candidate = path.resolve(dir, filename);
+        if (!allowed(candidate, roots)) { unknown = true; continue; }
+        try {
+          const real = await fs.realpath(candidate);
+          if (!allowed(real, realRoots)) { unknown = true; continue; }
+          if ((await fs.stat(real)).isFile()) return true;
+        } catch (error) {
+          if (!['ENOENT', 'ENOTDIR'].includes(error.code)) unknown = true;
+        }
+      }
+      return unknown ? null : false;
+    };
     const expand = async (file, root, trail = []) => {
       if (trail.includes(file) || trail.length >= 40) return [{ kind: 'uncertain', file, start: 0, end: 1, reason: 'cyclic input' }];
       const parsed = await read(file);
       if (!parsed) return [];
       const events = [];
-      for (const e of parsed.events) {
-        const event = { ...e, file };
-        if (e.kind === 'include') {
-          const child = await resolve(e.value, file, root, '.tex');
-          events.push({ ...event, child });
-          if (child) events.push(...await expand(child, root, [...trail, file]));
-        } else if (e.kind === 'package' || e.kind === 'class') {
-          for (const name of e.value.split(',').map(n => n.trim())) {
-            const local = await resolve(name, file, root, e.kind === 'class' ? '.cls' : '.sty');
-            const info = await this.metadata.load(e.kind === 'class' ? 'class-' + name : name);
-            events.push({ ...event, value: name, names: info.names, missing: local ? [] : info.missing });
-            if (local) events.push(...await expand(local, root, [...trail, file]));
+      const walk = async (source, depth = 0) => {
+        for (const e of source) {
+          const event = { ...e, file };
+          if (e.kind === 'file-conditional' && depth < 40) {
+            const present = await fileExists(e.value, file, root);
+            if (present === null) { events.push(event); continue; }
+            const branch = present ? e.present : e.absent;
+            // Argument braces do not group the code expanded by the conditional.
+            await walk(parse(parsed.text, branch.start + 1, branch.end - 1).events, depth + 1);
+            continue;
           }
-        } else events.push(event);
-      }
+          if (e.kind === 'include') {
+            const child = await resolve(e.value, file, root, '.tex');
+            events.push({ ...event, child });
+            if (child) events.push(...await expand(child, root, [...trail, file]));
+          } else if (e.kind === 'package' || e.kind === 'class') {
+            for (const name of e.value.split(',').map(n => n.trim())) {
+              const local = await resolve(name, file, root, e.kind === 'class' ? '.cls' : '.sty');
+              const info = await this.metadata.load(e.kind === 'class' ? 'class-' + name : name);
+              events.push({ ...event, value: name, names: info.names, missing: local ? [] : info.missing });
+              if (local) events.push(...await expand(local, root, [...trail, file]));
+            }
+          } else events.push(event);
+        }
+      };
+      await walk(parsed.events);
       return events;
     };
     const documentRoots = [...loaded].filter(([, p]) => p.events.some(e => e.kind === 'class')).map(([file]) => file);

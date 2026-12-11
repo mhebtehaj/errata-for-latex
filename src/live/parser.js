@@ -123,16 +123,17 @@ function definition(text, token) {
   return event;
 }
 
-function parse(text) {
+function parse(text, start = 0, end = text.length) {
   const events = [];
-  let at = 0, lineStart = 0, content = false, comment = false, expl = false;
+  const firstLine = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+  let at = start, lineStart = firstLine, content = start > firstLine, comment = false, expl = false;
   const push = (kind, start, end, extra = {}) => events.push({ kind, start, end, ...extra });
   const advance = end => {
     const newline = text.lastIndexOf('\n', end - 1);
     if (newline >= at) { lineStart = newline + 1; content = false; comment = false; }
     at = end;
   };
-  while (at < text.length) {
+  while (at < end) {
     const c = text[at];
     if (c === '\n') {
       if (!content && !comment) push('paragraph', lineStart, at + 1);
@@ -164,6 +165,15 @@ function parse(text) {
             else advance(text.length);
           }
           continue;
+        }
+      }
+      if (t.value === '\\IfFileExists') {
+        const file = group(text, whitespace(text, at));
+        const present = file && group(text, whitespace(text, file.end));
+        const absent = present && group(text, whitespace(text, present.end));
+        if (absent && absent.end <= end) {
+          push('file-conditional', t.start, absent.end, { value: valueOf(text, file), present, absent });
+          advance(absent.end); continue;
         }
       }
       if (['\\usepackage', '\\RequirePackage', '\\documentclass', '\\LoadClass', '\\input', '\\include', '\\subfile'].includes(t.value)) {
