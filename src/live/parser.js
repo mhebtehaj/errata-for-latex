@@ -16,6 +16,11 @@ const SIMPLE = new Set([...S.SIMPLE_DEFINITIONS, '\\newlength', '\\newsavebox', 
 const DOC = new Set([...S.DOCUMENT_DEFINITIONS, '\\NewExpandableDocumentCommand', '\\RenewExpandableDocumentCommand', '\\ProvideExpandableDocumentCommand', '\\DeclareExpandableDocumentCommand']);
 const ENV = S.ENVIRONMENT_DEFINITIONS;
 const PRIM = S.PRIMITIVE_DEFINITIONS;
+const PAIRED_DELIMITERS = new Map([
+  ['\\DeclarePairedDelimiter', 2],
+  ['\\DeclarePairedDelimiterX', 3],
+  ['\\DeclarePairedDelimiterXPP', 5]
+]);
 
 // Only literal, callable names are indexed; computed names remain uncertain.
 function restatement(text, at, environment) {
@@ -45,7 +50,8 @@ function restatement(text, at, environment) {
 
 function definition(text, token) {
   const op = token.value;
-  if (!SIMPLE.has(op) && !DOC.has(op) && !ENV.has(op) && !PRIM.has(op) && op !== '\\let' && op !== '\\newtheorem') return null;
+  const pairedArguments = PAIRED_DELIMITERS.get(op);
+  if (!pairedArguments && !SIMPLE.has(op) && !DOC.has(op) && !ENV.has(op) && !PRIM.has(op) && op !== '\\let' && op !== '\\newtheorem') return null;
   let at = whitespace(text, token.end);
   if (text[at] === '*') at = whitespace(text, at + 1);
   const g = group(text, at);
@@ -55,6 +61,10 @@ function definition(text, token) {
   const name = environment ? target : target.startsWith('\\') ? target.slice(1) : '';
   if (!name) return { ...token, kind: 'uncertain', reason: 'incomplete declaration' };
   const event = { ...token, kind: 'definition', name, environment, bodies: [], parameters: '', global: ['\\gdef', '\\xdef'].includes(op) };
+  if (pairedArguments) {
+    event.requiredCommand = op.slice(1);
+    event.end = at;
+  }
   if (op === '\\let') {
     at = whitespace(text, at); if (text[at] === '=') at = whitespace(text, at + 1);
     const alias = text[at] === '\\' ? commandAt(text, at) : { value: text[at], end: at + 1 };
@@ -69,6 +79,15 @@ function definition(text, token) {
   } else if (DOC.has(op) || /DocumentEnvironment$/.test(op)) {
     const params = group(text, at);
     if (params) { event.parameters = valueOf(text, params); at = whitespace(text, params.end); }
+  } else if (pairedArguments) {
+    if (pairedArguments === 2) event.parameters = '[1]';
+    else {
+      const arity = group(text, at, '[', ']');
+      if (!arity) return { ...event, incomplete: token };
+      event.parameters = text.slice(at, arity.end);
+      event.end = arity.end;
+      at = whitespace(text, arity.end);
+    }
   } else {
     for (let n = 0; n < 2 && text[at] === '['; n++) {
       const optional = group(text, at, '[', ']');
@@ -76,11 +95,20 @@ function definition(text, token) {
       event.parameters += text.slice(at, optional.end); at = whitespace(text, optional.end);
     }
   }
-  const count = ENV.has(op) ? 2 : 1;
+  const count = pairedArguments ?? (ENV.has(op) ? 2 : 1);
   for (let n = 0; n < count; n++) {
     const body = group(text, at);
     if (!body) {
+      // TeX also accepts a single unbraced token for a paired delimiter argument.
+      if (pairedArguments && at < text.length && !/[{}$&]/.test(text[at])) {
+        const end = text[at] === '\\' ? commandAt(text, at).end : at + (text.codePointAt(at) > 0xffff ? 2 : 1);
+        event.bodies.push(text.slice(at, end));
+        event.end = end;
+        at = whitespace(text, end);
+        continue;
+      }
       event.incomplete = text[at] === '{' ? { start: at, end: at + 1 } : token;
+      if (pairedArguments) return event;
       // Recover at the next physical line. An incomplete declaration must not
       // consume the remainder of the buffer and hide independent typos.
       const newline = text.indexOf('\n', at);

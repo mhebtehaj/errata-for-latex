@@ -72,7 +72,11 @@ function analyze(events, options) {
     const result = best === 1 || (best === 2 && name.length >= 6) ? matches.sort().slice(0, 3) : [];
     guesses.set(name, result); return result;
   };
-  for (const t of events) {
+  for (const event of events) {
+    // A package declaration cannot introduce a macro until its operator is available.
+    const t = event.requiredCommand && !lookup(event.requiredCommand)
+      ? { ...event, kind: 'command', name: event.requiredCommand, end: event.start + event.value.length }
+      : event;
     if (t.kind === 'command' && ['ExplSyntaxOn', 'ExplSyntaxOff'].includes(t.name)) {
       if (!branches.some(b => b.skip)) {
         if (branches.some(b => b.unknown)) dynamic = true;
@@ -112,6 +116,7 @@ function analyze(events, options) {
     }
     if (t.kind === 'definition') {
       if (t.incomplete) emit('brace-unclosed', 'Incomplete macro definition: a closing } or required argument is missing. This marks the existing opener.', { ...t.incomplete, file: t.file });
+      if (t.requiredCommand && t.incomplete) { globalNext = false; continue; }
       const body = t.bodies.join('');
       const info = { parameters: t.parameters, risk: storedStructureRisk(t.bodies), mathArgument: /^\\ensuremath\s*\{/.test(body) || /^\$/.test(body), alias: t.alias };
       if (t.environment) {
@@ -147,7 +152,10 @@ function analyze(events, options) {
       if (DISPLAY.has(t.name) && math) { emit('math-unclosed', `Math opened here has no matching ${math.close} before the display environment.`, math); closeMath(); }
       const frame = { ...t, previousMode: mode, mode: isMath ? true : def || restatable || TEXT_ENV.has(t.name) ? mode : null, scopeDepth: scopes.length, groupDepth: groups.length, alignment: ALIGN.has(t.name) || def?.alignment, amps: 0 };
       envs.push(frame); scopes.push(new Map()); mode = frame.mode;
-      if (def) for (const local of def.locals) define(local.name, { parameters: local.parameters });
+      if (def) for (const local of def.locals) {
+        if (local.requiredCommand && (local.incomplete || !lookup(local.requiredCommand))) continue;
+        define(local.name, { parameters: local.parameters });
+      }
       continue;
     }
     if (t.kind === 'end') {
