@@ -12,7 +12,7 @@ const FALLBACK = {
   amsthm: 'newtheorem theoremstyle qed qedsymbol qedhere',
   thmtools: 'declaretheorem declaretheoremstyle listoftheorems restatable endrestatable',
   'thm-restate': '',
-  mathtools: 'coloneqq eqqcolon mathclap mathllap mathrlap DeclarePairedDelimiter DeclarePairedDelimiterX shortintertext',
+  mathtools: 'coloneqq eqqcolon mathclap mathllap mathrlap DeclarePairedDelimiter DeclarePairedDelimiterX DeclarePairedDelimiterXPP shortintertext',
   hyperref: 'href url autoref hyperref hypersetup phantomsection texorpdfstring pdfstringdef DisableHyper',
   cleveref: 'cref Cref crefrange Crefrange crefname Crefname',
   graphicx: 'includegraphics graphicspath resizebox scalebox rotatebox reflectbox',
