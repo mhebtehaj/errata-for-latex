@@ -59,6 +59,38 @@ test('definition forms and custom environment introduced commands', async () => 
 \begin{custom}\inside & \alpha\end{custom}`;
   assert.deepEqual(await check(text), []);
 });
+test('mathtools paired delimiters introduce commands without linting stored arguments', async () => {
+  const text = R`\documentclass{article}
+\usepackage{mathtools}
+\DeclarePairedDelimiter\bra{\langle}{\rvert}
+\DeclarePairedDelimiter{\ket}\lvert\rangle
+\DeclarePairedDelimiterX\braket[2]{\langle}{\rangle}{#1 \delimsize\vert #2}
+\DeclarePairedDelimiterXPP{\pabs}[1]{\mathopen{}}{\lvert}{\rvert}{}{#1}
+\begin{document}
+$\bra{1}\rho\ket{1} + \braket*{x}{y} + \pabs{x}$
+\end{document}`;
+  assert.deepEqual(await check(text), []);
+
+  const withTypo = text.replace(R`\pabs{x}$`, R`\pabs{x}+\alhpa$`);
+  const findings = await check(withTypo);
+  assert.equal(findings.length, 1, JSON.stringify(findings));
+  assert.equal(findings[0].code, 'unknown-command');
+  assert.equal(withTypo.slice(findings[0].start, findings[0].end), R`\alhpa`);
+});
+test('paired delimiters need the declaration command and complete arguments', async () => {
+  const withoutPackage = R`\DeclarePairedDelimiter{\myabs}{\lvert}{\rvert} $\myabs{x}$`;
+  const missing = await check(withoutPackage);
+  assert.deepEqual(missing.map(f => [f.code, withoutPackage.slice(f.start, f.end)]), [
+    ['unknown-command', R`\DeclarePairedDelimiter`], ['unknown-command', R`\myabs`]
+  ]);
+
+  const incomplete = R`\usepackage{mathtools}
+\DeclarePairedDelimiter{\myabs}{\lvert}
+$\alhpa$`;
+  const findings = await check(incomplete);
+  assert.ok(findings.some(f => f.code === 'brace-unclosed'));
+  assert.ok(findings.some(f => f.code === 'unknown-command' && incomplete.slice(f.start, f.end) === R`\alhpa`));
+});
 test('order and local scopes are respected', async () => {
   const text = R`\local {\newcommand{\local}{} \local} \local \newcommand{\after}{} \after`;
   const f = await check(text); assert.equal(f.length, 2); assert.ok(f.every(f => f.code === 'unknown-command'));
